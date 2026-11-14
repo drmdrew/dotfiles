@@ -1,0 +1,6 @@
+# Build context is an allowlist: only what the image needs.
+*
+!package.json
+!package-lock.json
+!render.mjs
+!globals.mjs
