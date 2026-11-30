@@ -1,0 +1,162 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# excalidraw - render/extract Excalidraw diagrams in a sandboxed container (see ../SKILL.md).
+#
+#   excalidraw render <scratch>/<input.json|.excalidraw> <name-or-path.excalidraw.svg|png> [--new] [--theme T] [--fit F]
+#     prints the diagram's path, then "preview: <path>" (next to the input)
+#   excalidraw extract <diagram.svg|png|.excalidraw> <scratch-dir>
+#     prints the path of the scene it wrote into <scratch-dir>
+#   excalidraw build
+#     builds the renderer image (for the user; the skill never runs it)
+#
+# The container sees one directory, the scratch dir, and has no network. This
+# script copies diagrams between it and images/ itself.
+require "digest"
+require "fileutils"
+require "tmpdir"
+
+IMAGE = "excalidraw-render"
+LABEL = "#{IMAGE}.stamp".freeze
+SOURCES = %w[Dockerfile .dockerignore package.json package-lock.json render.mjs globals.mjs].freeze
+# docker run flags that sandbox the renderer.
+LOCKDOWN = [
+  "--rm", "--init",
+  "--network", "none",
+  "--read-only",
+  "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+  "--cap-drop", "ALL",
+  "--security-opt", "no-new-privileges",
+  "--memory", "1g",
+  "--pids-limit", "256",
+  "--cpus", "2"
+].freeze
+TEMP_ROOTS = [Dir.tmpdir, "/tmp"].select { |d| File.directory?(d) }.map { |d| File.realpath(d) }.uniq
+USAGE = <<~TEXT
+  usage: excalidraw render <input.json|.excalidraw> <name.excalidraw.svg|png> [--new] [--theme auto|light|dark] [--fit default|slide|github|doc]
+         excalidraw extract <diagram.svg|png|.excalidraw> <scratch-dir>
+         excalidraw build
+TEXT
+
+def die(msg, code = 1)
+  warn "excalidraw: #{msg}"
+  exit code
+end
+
+# A hash of everything built into the image, to spot a stale build.
+def stamp
+  digest = Digest::SHA256.new
+  SOURCES.each { |file| digest << File.read(File.join(__dir__, file)) }
+  digest.hexdigest[0, 16]
+end
+
+# Run docker with each argument passed as-is (no shell). Returns true on success.
+def docker(*args, **io) = system("docker", *args, **io)
+
+# Same, but silent: for yes/no checks.
+def docker?(*args) = docker(*args, out: File::NULL, err: File::NULL)
+
+# The stamp the current image was built from, or "" if there is no image.
+def built_stamp
+  format = "{{index .Config.Labels \"#{LABEL}\"}}"
+  IO.popen(["docker", "image", "inspect", "--format", format, IMAGE], err: File::NULL, &:read).strip
+end
+
+# Absolute path with symlinks resolved, for a file or directory that may not exist yet.
+def resolve(path)
+  die "bad path (empty, comma, newline or ..): #{path.inspect}" if path.empty? || path.match?(/[,\n]/) || path.split("/").include?("..")
+  full = File.expand_path(path)
+  missing = []
+  until File.exist?(full)
+    missing.unshift(File.basename(full))
+    full = File.dirname(full)
+  end
+  real = File.join(File.realpath(full), *missing)
+  die "hidden path: #{real}" if real.split("/").any? { |part| part.start_with?(".") }
+  die "symlink: #{real}" if File.symlink?(real)
+  real
+end
+
+def temp_subdir?(dir) = TEMP_ROOTS.any? { |root| dir.start_with?("#{root}/") }
+
+# The nearest images/ from here up to the repo root (or ~), else ~/notes/images.
+def images_dir
+  dir = Dir.pwd
+  until File.directory?(File.join(dir, "images")) || File.exist?(File.join(dir, ".git")) || [Dir.home, "/"].include?(dir)
+    dir = File.dirname(dir)
+  end
+  return File.join(dir, "images") if File.directory?(File.join(dir, "images"))
+
+  notes = File.join(Dir.home, "notes")
+  File.join(File.directory?(notes) ? notes : Dir.pwd, "images")
+end
+
+def run(work, *args)
+  die "docker not installed", 2 unless docker?("--version")
+  built = built_stamp
+  if built != stamp
+    die "docker not running", 2 unless docker?("info")
+    die "image #{built.empty? ? 'not built' : 'out of date'}; run: #{__FILE__} build", 2
+  end
+
+  ok = docker("run", *LOCKDOWN,
+              "--user", "#{Process.uid}:#{Process.gid}",
+              "--mount", "type=bind,source=#{work},target=/work",
+              IMAGE, *args)
+  die "render failed" unless ok
+end
+
+mode, first, second, *opts = ARGV
+case mode
+when "build"
+  die USAGE unless first.nil?
+  ok = docker("build", "--quiet",
+              "--label", "#{LABEL}=#{stamp}",
+              "--tag", IMAGE,
+              __dir__, out: File::NULL)
+  die "build failed" unless ok
+
+  # Remove the images older builds left behind, untagged.
+  docker("image", "prune", "--force", "--filter", "label=#{LABEL}", out: File::NULL)
+  puts "built #{IMAGE} (#{stamp})"
+
+when "render"
+  new = opts.delete("--new")
+  die USAGE unless second
+  input = resolve(first)
+  die "wrong extension: #{input}" unless input.match?(/\.(json|excalidraw)\z/) && File.file?(input)
+  work = File.dirname(input)
+  die "invalid input dir: #{input}" unless temp_subdir?(work)
+
+  output = resolve(second.include?("/") ? second : File.join(images_dir, second))
+  die "invalid output: #{output}" unless output.match?(/\.excalidraw\.(svg|png)\z/)
+  die "invalid output dir: #{output}" unless File.basename(File.dirname(output)) == "images" || temp_subdir?(File.dirname(output))
+  base, ext = output.match(/\A(.*)(\.excalidraw\.(?:svg|png))\z/).captures
+  (2..).each { |n| File.exist?(output) ? output = "#{base}-#{n}#{ext}" : break } if new
+
+  name = File.basename(output)
+  preview = File.join(work, name.sub(/\.excalidraw\.(svg|png)\z/, ".preview.png"))
+  run(work, "render", "/work/#{File.basename(input)}", "/work/#{name}", "/work/#{File.basename(preview)}", *opts)
+  rendered = File.join(work, name)
+  unless rendered == output
+    FileUtils.mkdir_p(File.dirname(output))
+    FileUtils.mv(rendered, output)
+  end
+  puts output, "preview: #{preview}"
+
+when "extract"
+  die USAGE unless second && opts.empty?
+  diagram = resolve(first)
+  die "invalid input: #{diagram}" unless diagram.match?(/\.(svg|png|excalidraw)\z/) && File.file?(diagram)
+  work = resolve(second)
+  die "valid work dir: #{work}" unless temp_subdir?(work)
+  FileUtils.mkdir_p(work)
+  copy = File.join(work, File.basename(diagram))
+  FileUtils.cp(diagram, copy) unless copy == diagram
+  scene = File.join(work, "#{File.basename(diagram).sub(/(\.excalidraw)?\.(svg|png)\z|\.excalidraw\z/, '')}.scene.json")
+  run(work, "extract", "/work/#{File.basename(copy)}", "/work/#{File.basename(scene)}")
+  puts scene
+
+else
+  die USAGE
+end

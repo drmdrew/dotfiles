@@ -42,10 +42,6 @@ ln -v -sf $DOTFILES/bin/pngclauderename ~/.local/bin/pngclauderename
 # claude-vi: filter text through Claude with no tools (used by :Claude in vimrc).
 ln -v -sf $DOTFILES/bin/claude-vi ~/.local/bin/claude-vi
 
-# Claude Code personal instructions: ~/.claude/CLAUDE.md is a symlink into this repo.
-mkdir -p ~/.claude
-ln -v -sf $DOTFILES/claude/CLAUDE.md ~/.claude/CLAUDE.md
-
 # mise global config: ~/.config/mise/config.toml is a symlink into this repo.
 mkdir -p ~/.config/mise
 ln -v -sf $DOTFILES/mise/config.toml ~/.config/mise/config.toml
@@ -67,3 +63,40 @@ fi
 
 # Vim plugins: native packages pinned in vim/plugins.txt, installed under ~/.vim/pack.
 "$DOTFILES/bin/vim-plugins"
+# --- Coding agents -----------------------------------------------------------
+#
+# agents/  : tool-agnostic AGENTS.md + Agent Skills (SKILL.md folders)
+# claude/  : Claude Code-specific files
+#
+# safe_ln SRC DEST: like `ln -sfn`, but skips (with a warning) when DEST is
+# a real directory, where ln would otherwise create the link *inside* it.
+safe_ln() {
+    if [ -d "$2" ] && [ ! -L "$2" ]; then
+        echo "$2 is a real directory, skipping (move it aside and re-run)"
+    else
+        ln -v -sfn "$1" "$2"
+    fi
+}
+
+mkdir -p ~/.agents ~/.claude/skills
+safe_ln $DOTFILES/agents/AGENTS.md ~/.agents/AGENTS.md
+safe_ln $DOTFILES/agents/skills    ~/.agents/skills
+
+safe_ln $DOTFILES/claude/CLAUDE.md     ~/.claude/CLAUDE.md
+safe_ln $DOTFILES/claude/settings.json ~/.claude/settings.json
+
+# ~/.claude/skills also holds claude.ai-synced skills, so link each skill
+# individually rather than replacing the directory.
+for skill in $DOTFILES/agents/skills/*/; do
+    [ -d "$skill" ] || continue
+    safe_ln "${skill%/}" ~/.claude/skills/$(basename "$skill")
+done
+
+# Build skills that ship a renderer or other tooling (mise run skills:setup).
+if command -v mise >/dev/null; then
+    mise trust --quiet "$DOTFILES/mise.toml"
+    mise -C "$DOTFILES" run skills:setup \
+        || echo "warning: some skills failed to build; fix and run: mise run skills:setup" >&2
+else
+    echo "warning: mise not found; install it, then run: mise run skills:setup" >&2
+fi

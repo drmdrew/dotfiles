@@ -17,3 +17,16 @@ run = "trufflehog git file://. --no-verification --no-update --fail"
 [tasks.pre-commit]
 description = "Checks run by .githooks/pre-commit"
 depends = ["scan-staged"]
+# Entry point for setting up these dotfiles:
+#
+#   mise trust && mise run install
+#
+# `mise tasks` lists everything.
+
+[tasks.install]
+description = "Symlink dotfiles into ~ and build the agent skills"
+run = "./install.sh"
+
+[tasks."skills:setup"]
+description = "Build agent skills that ship tooling (the excalidraw renderer image)"
+run = "agents/skills/excalidraw/scripts/excalidraw build"

@@ -1,7 +1,7 @@
 
 
 # Added by Toolbox App
-export PATH="$PATH:/Users/drew/Library/Application Support/JetBrains/Toolbox/scripts"
+export PATH="$PATH:$HOME/Library/Application Support/JetBrains/Toolbox/scripts"
 
 # For homebrew
 export PATH="$PATH:/opt/homebrew/bin"
