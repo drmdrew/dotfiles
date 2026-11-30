@@ -116,3 +116,6 @@ A:
 - Then bullet points, not paragraphs. 100 words or fewer. Most important fact first. No narrative.
 - Detail belongs in plan bodies, documents, or a linked note.
 
+@~/.agents/AGENTS.md
+
+<!-- Claude Code–specific instructions below. -->
