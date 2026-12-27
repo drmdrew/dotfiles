@@ -14,6 +14,7 @@
     "esbuild": "0.28.2"
   },
   "overrides": {
-    "nanoid": "5.1.16"
+    "nanoid": "5.1.16",
+    "htmlparser2": "12.0.0"
   }
 }
